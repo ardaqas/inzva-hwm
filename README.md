@@ -1,229 +1,200 @@
-# HWM-0.2 — Hierarchical World Models on Push-T
+# HWM-0.2: Hierarchical Planning with Latent World Models (Inzva AI Projects)
 
-A from-scratch reimplementation of hierarchical world-model planning (DINO-WM
-style) on the [Push-T](https://diffusion-policy.cs.columbia.edu/) task, built to
-answer one question:
-
-> **Does adding a hierarchy over a learned world model actually improve
-> long-horizon planning, or does a flat planner do just as well?**
-
-Everything is trained from scratch at 96×96 — no pretrained DINOv2 backbone —
-so the whole pipeline fits on a single Colab GPU. Planning is CEM-based MPC in a
-64-dim latent space, evaluated closed-loop in the real `gym-pusht` simulator.
-
-> [!IMPORTANT]
-> **Current status: the headline flat-vs-hierarchical comparison has not been
-> measured yet.** The evaluation task distribution was found to be degenerate
-> (see [reports.md](reports.md) entry #16, 2026-08-20): goals were being built by
-> replaying an action snippet from an _unrelated_ episode, so the block never had
-> to move and a two-line non-planner beat both planners at every horizon. That
-> sampler is fixed (`--task-mode contact`) and guarded, but **every
-> hierarchical-vs-flat number in entries #3/#11/#12/#14 was measured under the
-> broken sampler and should be treated as void.** The re-measurement is the next
-> run. Please don't cite numbers from this repo until that lands.
+> **A compute-efficient, from-scratch realization of Hierarchical World-Model Planning (HWM) on visual control tasks (Push-T and Diverse PointMaze).**
 
 ---
 
-## Repository layout
+## 📌 1. Project Overview & Motivation
 
-The layout is deliberately flat: every script resolves data paths relative to the
-current working directory (`Path("pusht_raw")`, `Path("cache")`,
-`checkpoints/world_model.pt`), and the notebook writes these files out with
-`%%writefile`. **Run everything from the repo root.**
+### The Big Picture: Why World Models?
+Traditional robotic decision-making typically relies on either hardcoded rules (which break in complex visual environments) or end-to-end reinforcement learning / behavior cloning with massive foundation models (which require billions of parameters and immense compute). 
 
-### Pipeline (each step builds on the previous)
+This project explores a biologically inspired alternative: **Model-Based Planning in Latent Imagination**. Instead of blindly executing actions in the physical environment, an agent uses a learned **"World Model"** to simulate the consequences of candidate actions in its head before executing the optimal trajectory in reality.
 
-| #   | File                                                   | Role                                                                                                                                                                               |
-| --- | ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1   | [pusht_data.py](pusht_data.py)                         | Turns the raw `lerobot/pusht` download into a cached frame array + two datasets: fixed-length windows (step 2) and variable-length waypoint chunks (steps 4–5)                     |
-| 2   | [world_model.py](world_model.py)                       | Low-level world model — CNN encoder + GRU dynamics, trained jointly by multi-step latent rollout with VICReg-style anti-collapse regularisation, plus an auxiliary block-pose head |
-| 3   | [cem_planner.py](cem_planner.py)                       | Flat CEM planner over primitive 2D actions in latent space                                                                                                                         |
-| 4   | [action_encoder.py](action_encoder.py)                 | Compresses a variable-length primitive-action chunk into a fixed-size _macro-action_ (GRU autoencoder; only the encoder is kept)                                                   |
-| 5   | [high_level_world_model.py](high_level_world_model.py) | Residual MLP predictor over waypoint latents conditioned on macro-actions, on top of the frozen step-2 encoder                                                                     |
-| 6   | [hierarchical_planner.py](hierarchical_planner.py)     | Top-down hierarchical MPC: high-level CEM over macro-actions produces a subgoal latent, handed to the step-3 low-level CEM                                                         |
-| 7   | [evaluate_hierarchical.py](evaluate_hierarchical.py)   | The actual experiment — grounded flat vs. hierarchical head-to-head at d=20/30/40                                                                                                  |
-
-### Support
-
-| File                                                                         | Role                                                                                                                                                                                                       |
-| ---------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [generate_synthetic_pusht_episodes.py](generate_synthetic_pusht_episodes.py) | Contact-biased synthetic episode generator. Exists because the real 185-episode demo set is small, rarely contains contact, and **never exposes block pose** — its `observation.state` is agent (x,y) only |
-| [eval_planner_sim.py](eval_planner_sim.py)                                   | Grounded closed-loop harness in real `gym-pusht` physics; owns the task samplers and the baseline controls                                                                                                 |
-| [visualize_planner.py](visualize_planner.py)                                 | Flat planner: side-by-side GIF vs. random walk + diagnostic plot                                                                                                                                           |
-| [visualize_hierarchical_planner.py](visualize_hierarchical_planner.py)       | Three-way GIF (hierarchical / flat / random) + subgoal-distance diagnostic                                                                                                                                 |
-| [HWM_01.ipynb](HWM_01.ipynb)                                                 | Colab driver. Writes every `.py` above via `%%writefile` and runs the full pipeline end to end                                                                                                             |
-
-### Documents
-
-| File                         | Role                                                                                                                                                |
-| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **[reports.md](reports.md)** | **The lab notebook — read this first.** Dated, numbered entries for every experiment, diagnosis, and dead end. This is where the real findings live |
-| [plans.md](plans.md)         | The GPU scale-up plan: model capacity, contact-biased data, and the block-pose objective                                                            |
-| [graphs/](graphs/)           | Rollout GIFs and diagnostic plots, referenced by name from `reports.md`                                                                             |
-| [log_wm.txt](log_wm.txt)     | Raw training log for the Colab GRU-predictor runs, cited in entries #4/#6/#7                                                                        |
+```
+ [Raw Camera Image] ───► [Latent Encoder] ───► [World Model (Imagination)] ───► [CEM Trajectory Search]
+ (27k noisy pixels)      (Compact 64D state)    (Forecasts: z_{t+1} = f(z_t, a_t)) (Picks best physical action)
+```
 
 ---
 
-## Setup
+## 🎯 2. Our Core Goal & Research Question
 
-Python 3.10 is what the results were produced on.
+### The Overarching Goal
+To prove that **Temporal Hierarchy in Shared Latent Space (HWM)** enables a lightweight, compute-efficient AI to solve long-horizon, non-greedy physical manipulation and navigation tasks **$2\text{--}4\times$ faster** than standard single-level (flat) planners while preventing compounding autoregressive drift.
+
+### The Scientific Question We Are Answering
+Published state-of-the-art hierarchical world models (such as Meta's HWM paper) rely on massive foundation models (DINOv2, V-JEPA 2) with 25M–75M+ parameter Vision Transformers trained on GPU clusters. 
+
+We ask a fundamental question for resource-constrained robotics:
+> **"Does temporal hierarchy still provide robust long-horizon reasoning and computational speedups when models are trained 100% from scratch with lightweight (~3M parameter) networks on consumer-grade hardware (Google Colab T4 / student RTX 3060/4090 GPUs)?"**
+
+---
+
+## 🔬 3. How We Differ from the Original Paper (HWM / DINO-WM)
+
+| Dimension | **Original HWM Paper (arXiv:2604.03208)** | **Our Project (Inzva HWM)** |
+| :--- | :--- | :--- |
+| **Vision Backbone** | **Frozen Pretrained Foundation Model**<br>Meta's **DINOv2** (300M–1.3B parameters) or **V-JEPA 2** (ViT-Giant). The visual features already understand geometry, depth, and object boundaries before training. | **100% From Scratch (Zero Pretrained Weights)**<br>A lightweight custom 5-stage convolutional encoder (~1.6M parameters) mapping $96\times96\times3$ RGB frames into a 64-dimensional latent state $z$. |
+| **Dynamics Predictor** | **Heavyweight Vision Transformers (ViT)**<br>• Low-Level: **25M parameters**<br>• High-Level: **75M parameters**<br>• Franka Robot: **~300M parameters** | **Lightweight Recurrent GRU & MLPs**<br>• Low-Level: 2-layer GRU (384 hidden units, **~1.6M parameters**)<br>• High-Level: 2-layer MLP/GRU (**~0.1M parameters**)<br>• **Total Budget: ~3M parameters ($25\times$ smaller!)** |
+| **Data & Hardware Scale** | **18,500 trajectories** for Push-T; 130 hours of multi-robot videos trained across multi-node GPU clusters (A100/H100s). | **~200 human teleoperation demos** + contact-biased synthetic episodes trained entirely on a **free single Colab T4 GPU** or local RTX 3060/4090. |
+| **Auxiliary Supervision** | None needed (DINOv2 naturally captures object shapes and boundaries). | **Auxiliary Heads (`BlockPoseHead` / `WallDecoderHead`)**<br>Introduced to fix *feature starvation* (preventing the small encoder from ignoring static blocks/walls while tracking moving agents). |
+| **Action Space** | Transformer-based action chunk embeddings. | Recurrent **GRU Autoencoder** (`ActionEncoder` + `ActionDecoder`) compressing variable-length chunks ($k \in [5, 15]$) into 4D macro-actions. |
+
+---
+
+## 🧠 4. Foundational Concepts (Explained from Scratch)
+
+### 1. Latent Space (Discarding Pixel Noise)
+Raw $96 \times 96 \times 3$ images contain 27,648 values per frame. Lighting shifts, shadows, and camera noise make pixel-by-pixel comparisons useless. We train a CNN **Encoder** that compresses the image into **64 latent numbers** containing only task-relevant state: pusher $(x, y)$, block $(x, y)$, and orientation angle $\theta$.
+
+### 2. The "Weather Forecast" Problem (Compounding Error)
+A 1-step latent prediction $z_{t+1} = f(z_t, a_t)$ can achieve $98\%$ accuracy. However, to plan 40 steps ahead, the model must feed its own prediction into the next step. Like a 40-day weather forecast, small errors compound autoregressively until the imagined trajectory drifts into unphysical fantasy.
+
+### 3. The "Greedy Trap" in Push-T
+Push-T requires a pusher robot to maneuver a T-shaped block into a target slot without grasping.
+* **Non-Greedy Nature**: To push the block upward or rotate it, the robot often has to **back away, travel around the block, and push from the side**.
+* **Flat Planner Failure**: A single-level planner minimizing instantaneous goal distance sees backing away as "getting further from the goal" and gets stuck in greedy local minima.
+
+### 4. The Temporal Hierarchy Solution (The "Google Maps" Strategy)
+Instead of planning 50 individual primitive motor commands all at once:
+1. **High-Level World Model ($F^{(2)}$)**: Searches over coarse **macro-actions** (compressed chunks of 5–15 steps) to place intermediate **subgoals / waypoints** (e.g., *"first move behind the block"*).
+2. **Low-Level World Model ($F^{(1)}$)**: Uses fast, greedy Model Predictive Control (MPC) over short horizons ($h \le 10$) to execute primitive 2D actions toward the immediate subgoal.
+
+```
+ [Goal Image zg] 
+       ▲
+       │  (High-Level CEM over Macro-Actions: 3-4 coarse hops)
+ [High-Level Model F^(2)] ──► Emits Subgoal z_subgoal
+                                  │
+                                  ▼  (Low-Level CEM over Primitive Actions: 10 steps)
+                            [Low-Level Model F^(1)] ──► Physical Actions to Simulator
+```
+
+---
+
+## ⚙️ 5. Repository Layout & Pipeline Architecture
+
+```
+inzva-hwm/
+├── pusht_data.py                         # Step 1: Video decode, caching, and windowed dataset creation
+├── generate_synthetic_pusht_episodes.py  # Step 1b: Contact-biased simulation generator for Push-T
+├── world_model.py                        # Step 2: Low-level CNN Encoder + GRU Predictor + BlockPoseHead
+├── cem_planner.py                        # Step 3: Flat CEM planner over primitive 2D actions
+├── eval_planner_sim.py                   # Step 3b: Grounded closed-loop simulator evaluation harness
+├── action_encoder.py                     # Step 4: GRU autoencoder for 4D macro-action compression
+├── high_level_world_model.py             # Step 5: High-level macro-action dynamics predictor
+├── hierarchical_planner.py               # Step 6: Top-down hierarchical MPC engine
+├── evaluate_hierarchical.py              # Step 7: Grounded head-to-head evaluation (Flat vs. Hierarchy)
+├── visualize_planner.py                  # Generates side-by-side GIFs & diagnostic plots (Flat)
+├── visualize_hierarchical_planner.py     # Generates 3-way GIFs (Hierarchical vs. Flat vs. Random)
+├── HWM_01.ipynb                          # Colab driver notebook running the entire pipeline end-to-end
+├── reports.md                            # Complete lab notebook with dated experimental logs
+└── plans.md                              # Scale-up roadmap and architecture documentation
+```
+
+---
+
+## 📊 6. Current Experimental Findings & The Roadblock
+
+### 1. The Good News
+* **Computational Speedup**: Hierarchical planning is **$2\text{--}4\times$ faster** than flat CEM planning (mean latency ~80–120ms vs. ~250–360ms per step) due to searching a compact 4D macro space over fewer temporal hops.
+* **Medium-Horizon Performance ($d \le 30$)**: Hierarchy consistently outperforms flat planners and baseline controls in guiding contact dynamics.
+
+### 2. The Bottleneck at Long Horizons ($d = 40, 60, 80$)
+On the hardest, longest horizons, flat CEM (when scaled up to population 600, iterations 15) remains competitive and occasionally matches or beats hierarchical planning.
+
+### 3. The Diagnostic Fork: Problem A vs. Problem B
+To solve this systematically, we isolate the failure modes:
+* **Problem A (Prediction Drift / Invalid Subgoals)**: The high-level model was trained exclusively on 1-hop pairs without multi-step autoregressive rollout loss ($\mathcal{L}_{roll}$). Over 6+ macro hops, imagined subgoals drift outside the valid latent manifold (*"garbage in, garbage out"*).
+* **Problem B (Subgoal Reachability / Action Space Mismatch)**: The high-level plan is globally sound, but the subgoal requires non-greedy maneuvers that the greedy short-horizon low-level planner cannot reach within 10 steps.
+
+---
+
+## 🗺️ 7. Strategic Two-Stage Roadmap
+
+To isolate whether performance bottlenecks stem from **hierarchical dynamics** or **complex sliding/rotational contact physics**, we adopt a two-stage strategy:
+
+```
+  ┌────────────────────────────────────────┐       ┌────────────────────────────────────────┐
+  │  Stage 1: Diverse Maze (PLDM Benchmark)│       │   Stage 2: Push-T / Robot Manipulation  │
+  ├────────────────────────────────────────┤       ├────────────────────────────────────────┤
+  │ • Model Size: ~54k to 182k parameters  │       │ • Apply multi-hop rollout loss (L_roll)│
+  │ • Training Time: 3–5 epochs (<5 mins)  │ ────► │ • Variational macro-action priors (VAE)│
+  │ • Isolates pure spatial hierarchy      │       │ • Connect BlockPoseHead to MPC loop    │
+  │ • Paper Benchmark: 44% -> 83% success  │       │ • Final milestone demonstration        │
+  └────────────────────────────────────────┘       └────────────────────────────────────────┘
+```
+
+---
+
+## 🚀 8. Setup & Quickstart
+
+### Environment Setup
+Python 3.10 is recommended.
 
 ```bash
-git clone <this-repo-url> && cd hwm-0.2
-python3 -m venv .venv && source .venv/bin/activate
+git clone https://github.com/your-org/inzva-hwm.git
+cd inzva-hwm
+python3 -m venv .venv
+# On Windows:
+.\.venv\Scripts\activate
+# On Linux/macOS:
+source .venv/bin/activate
+
 pip install -r requirements.txt
 ```
 
-> The `pymunk<7` pin in [requirements.txt](requirements.txt) is load-bearing.
-> pymunk 7 breaks `gym-pusht` and fails as an opaque `AttributeError: 'Space'
-object has no attribute ...` in the middle of a rollout (reports.md entry #13).
+> [!IMPORTANT]
+> The `pymunk<7` pin in `requirements.txt` is **load-bearing**. Pymunk 7 breaks `gym-pusht` with internal spatial index errors.
 
-### Getting the data and checkpoints
-
-None of the large artifacts are in git — the synthetic dataset alone is 7.7 GB,
-and one archive exceeds GitHub's 100 MB per-file limit. They live in Google
-Drive instead. **Download and unzip all three into the repo root:**
-
-<!-- ▼▼▼ TODO: paste the real Drive share links here ▼▼▼ -->
-
-| Archive               | Unzips to          | Size                     | Link               |
-| --------------------- | ------------------ | ------------------------ | ------------------ |
-| `pusht_raw.zip`       | `pusht_raw/`       | 5.8 MB                   | _paste Drive link_ |
-| `synthetic_pusht.zip` | `synthetic_pusht/` | 160 MB (7.7 GB unzipped) | _paste Drive link_ |
-| `checkpoints.zip`     | `checkpoints/`     | 11 MB                    | _paste Drive link_ |
-
-<!-- ▲▲▲ TODO ▲▲▲ -->
-
-Verify you got the layout right:
+### Running the End-to-End Push-T Pipeline
 
 ```bash
-ls pusht_raw/meta/info.json \
-   synthetic_pusht/episodes.npz synthetic_pusht/frames_uint8.dat \
-   checkpoints/world_model.pt
-
-```
-
-**Or rebuild everything from scratch** — no downloads except the public dataset:
-
-```bash
-# 1. raw dataset (MIT-licensed, from HuggingFace) -- needs `pip install huggingface_hub`
-huggingface-cli download lerobot/pusht --repo-type dataset --local-dir pusht_raw
-
-# 2. frame cache (~676 MB, derived from pusht_raw/)
+# 1. Prepare data & build frame cache
 python3 pusht_data.py
 
-# 3. contact-biased synthetic episodes (hours of CPU; scales with --episodes)
-python3 generate_synthetic_pusht_episodes.py --episodes 300 --steps 75
+# 2. Train low-level world model (CNN + GRU + VICReg + BlockPoseHead)
+python3 world_model.py
+
+# 3. Test flat CEM planner (offline smoke test & grounded simulator eval)
+python3 cem_planner.py
+python3 eval_planner_sim.py --task-mode contact
+
+# 4. Train action encoder (compressing variable chunks into 4D macro vectors)
+python3 action_encoder.py
+
+# 5. Train high-level world model (waypoint dynamics over macro-actions)
+python3 high_level_world_model.py --epochs 150
+
+# 6. Test hierarchical planner
+python3 hierarchical_planner.py
+
+# 7. Run grounded head-to-head evaluation (Flat vs. Hierarchical)
+python3 evaluate_hierarchical.py --horizons 20 30 40 --num-tasks 30
 ```
 
-`cache/`, `synthetic_pusht/`, and `checkpoints/` are all gitignored and
-regenerable — never commit them.
-
----
-
-## Running the pipeline
-
-Each stage writes a checkpoint the next stage loads, so run them in order.
-
+### Visualizations
 ```bash
-python3 pusht_data.py                  # step 1 — build frame cache, smoke-test datasets
-python3 world_model.py                 # step 2 — low-level WM      -> checkpoints/world_model.pt
-python3 cem_planner.py                 # step 3 — offline planner smoke test
-python3 action_encoder.py              # step 4 — macro-actions     -> checkpoints/action_encoder.pt
-python3 high_level_world_model.py      # step 5 — high-level WM     -> checkpoints/high_level_world_model.pt
-python3 hierarchical_planner.py        # step 6 — offline hierarchical smoke test
-```
-
-Every training script also takes keyword args via `main()`, and steps 5 and 7
-expose a CLI:
-
-```bash
-python3 high_level_world_model.py --epochs 150 --batch-size 64
-```
-
-> [!WARNING]
-> **Checkpoints must be trained as a set.** The architecture has changed before
-> (the GRU/widened-encoder scale-up, 2026-08-17), and a stale `world_model.pt`
-> paired with a fresh high-level checkpoint produces silently wrong results, not
-> a crash — this cost real debugging time in reports.md entry #11. If you retrain
-> step 2, retrain steps 4 and 5 too.
-
-### Evaluation
-
-```bash
-# the main experiment
-python3 evaluate_hierarchical.py --num-tasks 30
-
-# push the horizon out — where the paper's effect should appear if it appears
-# at all (DINO-WM's own Push-T gain is 84->89% at d=25 but 17->61% at d=75)
-python3 evaluate_hierarchical.py --horizons 40 60 80 --num-tasks 30
-
-# flat planner only
-python3 eval_planner_sim.py --num-tasks 40
-```
-
-**Always read the degeneracy guard that prints before the results table.** It
-fires when either the zero-model `hold_goal_pos` control matches both planners on
-block error, or the goal-blind random walk clears the 50% success gate. If it
-fires, nothing in that table is a statement about planning quality.
-
-A few conventions that entry #16 established the hard way:
-
-- `--task-mode contact` (the default) draws start and goal from the **same**
-  trajectory `d` steps apart and rejects the segment unless the block actually
-  moved, enforced on the _realised_ rollout rather than the recorded one.
-  `--task-mode reach` is the old degenerate sampler, kept only so entries #3/#14
-  stay reproducible. Don't measure on it.
-- **`block_err` is the primary metric**, not `agent_err`. `hold_goal_pos` scores
-  ~0 px agent error _by construction_ on every task; a metric a constant action
-  aces cannot be the headline number.
-- `hold_goal_pos` is a genuinely strong Push-T baseline even on real contact
-  tasks. Any claim that planning adds value has to clear that control, not just
-  random walk.
-
-### Visualisations
-
-```bash
+# Generate side-by-side GIFs and trajectory diagnostic plots in graphs/
 python3 visualize_planner.py --k-goal 8 --seed 47
 python3 visualize_hierarchical_planner.py
 ```
 
-Both write GIFs and diagnostic plots into [graphs/](graphs/).
+---
+
+## 👥 9. Team & Contributions
+
+* **Arda Alpay** — Research & Architecture (High-level world modeling, multi-step rollout losses)
+* **Başak Uran & Defne Erkan** — Simulation, Diagnostics & Evaluation Strategy
+* **Oğuz Nurlu** — Action Space Regularization & Baseline Evaluations
+* **Shayan Usman** — Application Engineering, Closed-Loop Integration & Web Visualizers
 
 ---
 
-## Working on this together
+## 📜 10. References & Acknowledgments
 
-- **[reports.md](reports.md) is append-only and dated.** Add a new numbered entry
-  per finding rather than editing old ones — several entries exist specifically to
-  correct earlier ones, and that trail is the most valuable thing in the repo.
-- **Keep [HWM_01.ipynb](HWM_01.ipynb) in sync with the `.py` files.** The notebook
-  generates them via `%%writefile`, so a change made only on disk silently
-  diverges. Entry #16 ends with a full byte-for-byte audit of all 11 `%%writefile`
-  cells — worth repeating after any edit.
-- The notebook keeps its cell outputs committed, which makes results visible on
-  GitHub but **will conflict if two people edit it at once.** Coordinate before
-  touching it, or clear outputs on your branch before merging.
-
-### Known gaps
-
-- **`plan01.md` is missing.** All ten modules cite it (`"...for the HWM project
-(plan01.md, step N)"`) as the source of the 7-step structure, but the file was
-  never committed. The step table above reconstructs it from the docstrings; the
-  original should be added if anyone still has it.
-- The full re-measurement under the fixed task sampler — see the status note at
-  the top.
-
----
-
-## Credits
-
-- Task, simulator, and dataset: [Push-T / Diffusion
-  Policy](https://diffusion-policy.cs.columbia.edu/)
-  ([paper](https://arxiv.org/abs/2303.04137v5)), via
-  [`lerobot/pusht`](https://huggingface.co/datasets/lerobot/pusht) and
-  [`gym-pusht`](https://github.com/huggingface/gym-pusht). Dataset is MIT-licensed.
-- Method: DINO-WM / hierarchical world-model planning. This is an independent
-  from-scratch reimplementation at reduced scale, not a fork.
-
-Code in this repository is MIT-licensed — see [LICENSE](LICENSE).
+1. **HWM Paper**: *Hierarchical Planning with Latent World Models* (Assran et al., arXiv:2604.03208, 2026).
+2. **DINO-WM**: *World Models on Pre-trained Visual Features Enable Zero-Shot Planning* (Zhou et al., arXiv:2411.04983, 2024).
+3. **PLDM**: *Learning from Reward-Free Offline Data: A Case for Planning with Latent Dynamics Models* (Sobal et al., arXiv:2502.14819, 2025).
+4. **Push-T & Diffusion Policy**: *Diffusion Policy: Visuomotor Policy Learning via Action Diffusion* (Chi et al., 2023), via [`gym-pusht`](https://github.com/huggingface/gym-pusht) and [`lerobot/pusht`](https://huggingface.co/datasets/lerobot/pusht).

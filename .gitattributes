@@ -1,0 +1,21 @@
+# Auto-detect text files and normalize line endings across Windows and Linux
+* text=auto
+
+# Text file definitions
+*.py text diff=python
+*.md text
+*.txt text
+*.json text
+*.ipynb text
+*.sh text eol=lf
+*.yml text
+*.yaml text
+
+# Binary file definitions
+*.dat binary
+*.npz binary
+*.pt binary
+*.zip binary
+*.png binary
+*.gif binary
+*.jpg binary
