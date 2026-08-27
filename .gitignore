@@ -1,0 +1,104 @@
+# ---------------------------------------------------------------------------
+# HWM-0.2 -- hierarchical world model (PushT)
+#
+# Kept in the repo: source (*.py), write-ups (plans.md, reports.md),
+# HWM_01.ipynb, graphs/ and log_wm.txt (both cited as evidence in reports.md).
+# Everything below is either OS/tooling junk, a local archive, or an artifact
+# that a collaborator regenerates from the scripts in this repo.
+# ---------------------------------------------------------------------------
+
+# --- macOS junk ---
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+.Spotlight-V100
+.Trashes
+
+# --- Python bytecode / packaging ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+
+# --- Virtual environments ---
+.venv/
+venv/
+env/
+ENV/
+.python-version
+
+# --- Jupyter ---
+.ipynb_checkpoints/
+*/.ipynb_checkpoints/*
+.virtual_documents/
+
+# --- Test / type-checker caches ---
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.ipython/
+
+# --- Editors / IDEs ---
+.vscode/
+.idea/
+*.swp
+*~
+
+# --- Secrets ---
+.env
+.env.*
+!.env.example
+
+# ---------------------------------------------------------------------------
+# Datasets -- regenerable, and far too large for git
+# ---------------------------------------------------------------------------
+
+# 7.7 GB. Rebuild:  python3 generate_synthetic_pusht_episodes.py
+synthetic_pusht/
+
+# 676 MB frame memmap derived from pusht_raw/ by pusht_data.py
+cache/
+
+# Upstream HuggingFace download (lerobot/pusht). Not ours to redistribute --
+# collaborators should pull it themselves rather than clone it from here.
+pusht_raw/
+
+# Loose data files anywhere in the tree
+*.dat
+*.npz
+*.npy
+*.parquet
+*.arrow
+
+# ---------------------------------------------------------------------------
+# Trained weights -- retrainable via world_model.py / high_level_world_model.py
+# / action_encoder.py. Share these out of band (Drive, HF Hub, a Release),
+# not through git history.
+# ---------------------------------------------------------------------------
+checkpoints/
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+
+# ---------------------------------------------------------------------------
+# Local archives / snapshots
+# synthetic_pusht.zip (160 MB) exceeds GitHub's 100 MB per-file hard limit.
+# ---------------------------------------------------------------------------
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.7z
+
+# --- Run artifacts (log_wm.txt is deliberately NOT ignored -- it is cited) ---
+wandb/
+runs/
+outputs/
+tensorboard/
+*tfevents*
+nohup.out

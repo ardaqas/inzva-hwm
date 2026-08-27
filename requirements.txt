@@ -1,0 +1,25 @@
+# HWM-0.2 -- pinned against the environment the results in reports.md were
+# produced on (Python 3.10). Install with:  pip install -r requirements.txt
+
+# --- core ---
+torch>=2.2,<3
+numpy>=1.26,<2.0          # <2.0: gym-pusht/pymunk stack is not yet numpy-2 clean
+pandas>=2.2
+
+# --- lerobot/pusht raw dataset I/O (parquet episodes + mp4 frame videos) ---
+pyarrow>=15.0
+av>=12.0
+imageio>=2.34
+
+# --- simulator (the same one that generated lerobot/pusht: 96x96 RGB, 10fps) ---
+gymnasium>=1.0
+gym-pusht>=0.1.5
+# HARD PIN. pymunk 7 breaks gym-pusht's space/body API and surfaces as a
+# confusing `AttributeError: 'Space' object has no attribute ...` deep in a
+# rollout -- see reports.md entry #13. The notebook re-pins this before every
+# cell that touches the simulator for the same reason.
+pymunk<7
+
+# --- visualisation (visualize_planner.py / visualize_hierarchical_planner.py) ---
+matplotlib>=3.8
+opencv-python>=4.9
